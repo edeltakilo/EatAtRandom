@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EatAtRandom — spin the wheel, settle lunch</title>
+  <meta name="description" content="EatAtRandom is a free lunch roulette for workplaces. Save your team's restaurants, spin the wheel, and keep a record of who ordered what.">
+  <meta name="theme-color" content="#e2492f">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/styles.css">
+  <script type="module" src="/js/main.js"></script>
+</head>
+<body>
+  <a class="skip" href="#view">Skip to content</a>
+  <header class="topbar" id="topbar" hidden>
+    <a class="brand" href="#/spin" aria-label="EatAtRandom home">
+      <img src="/favicon.svg" alt="" width="28" height="28">
+      <span>Eat<b>At</b>Random</span>
+    </a>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="#/spin" data-route="spin">Spin</a>
+      <a href="#/restaurants" data-route="restaurants">Restaurants</a>
+      <a href="#/people" data-route="people">People</a>
+      <a href="#/history" data-route="history">History</a>
+      <a href="#/stats" data-route="stats">Stats</a>
+      <a href="#/workspace" data-route="workspace" id="nav-workspace">Workplace</a>
+    </nav>
+  </header>
+  <main id="view" tabindex="-1"></main>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <canvas id="confetti" class="confetti" aria-hidden="true"></canvas>
+</body>
+</html>
