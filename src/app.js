@@ -648,7 +648,12 @@ function createApp({
 
   // ------------------------------------------------------------- static
   const publicDir = path.join(__dirname, '..', 'public');
-  app.use(express.static(publicDir, { index: 'index.html', maxAge: '1h' }));
+  // no-cache: browsers keep their copy but check for a newer one on every load
+  // (a quick 304 when nothing changed), so updates show up immediately.
+  app.use(express.static(publicDir, {
+    index: 'index.html',
+    setHeaders: (res) => res.set('Cache-Control', 'no-cache'),
+  }));
   app.get('*', (_req, res) => res.sendFile(path.join(publicDir, 'index.html')));
 
   // -------------------------------------------------------------- errors
