@@ -1,18 +1,30 @@
 import { api, h, field, onSubmit } from '../ui.js';
 
 export function renderAuth(onDone) {
-  let tab = new URLSearchParams(location.search).get('invite') ? 'signup' : 'login';
-  const inviteFromUrl = new URLSearchParams(location.search).get('invite') || '';
+  const params = new URLSearchParams(location.search);
+  const resetToken = params.get('reset') || '';
+  let tab = resetToken ? 'reset' : params.get('invite') ? 'signup' : 'login';
+  const inviteFromUrl = params.get('invite') || '';
   const panel = h('div');
   const tabs = h('div.tabs', { role: 'tablist' });
 
+  function go(key) {
+    tab = key;
+    renderTabs();
+  }
+
   function renderTabs() {
+    tabs.hidden = tab === 'forgot' || tab === 'reset';
     tabs.replaceChildren(
       ...[['login', 'Log in'], ['signup', 'Create account']].map(([key, label]) =>
-        h('button', { type: 'button', role: 'tab', 'aria-selected': String(tab === key), onclick: () => { tab = key; renderTabs(); } }, label)),
+        h('button', { type: 'button', role: 'tab', 'aria-selected': String(tab === key), onclick: () => go(key) }, label)),
     );
-    panel.replaceChildren(tab === 'login' ? loginForm() : signupForm());
+    const views = { login: loginForm, signup: signupForm, forgot: forgotForm, reset: resetForm };
+    panel.replaceChildren(views[tab]());
   }
+
+  const textLink = (label, onclick) =>
+    h('button.text-link', { type: 'button', onclick }, label);
 
   function loginForm() {
     const form = h('form', { novalidate: true },
@@ -20,10 +32,50 @@ export function renderAuth(onDone) {
       field('Password', h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true })),
       h('button.btn.primary.block', { type: 'submit' }, 'Log in'),
     );
-    return onSubmit(form, async (data) => {
-      await api('/auth/login', { method: 'POST', body: data });
-      onDone();
+    return h('div',
+      onSubmit(form, async (data) => {
+        await api('/auth/login', { method: 'POST', body: data });
+        onDone();
+      }),
+      textLink('Forgot password?', () => go('forgot')),
+    );
+  }
+
+  function forgotForm() {
+    const wrapEl = h('div');
+    const form = h('form', { novalidate: true },
+      h('h2', 'Reset your password'),
+      h('p.muted', 'Enter the email you signed up with and we’ll send you a link to choose a new password.'),
+      field('Email', h('input', { type: 'email', name: 'email', autocomplete: 'email', required: true })),
+      h('button.btn.primary.block', { type: 'submit' }, 'Send reset link'),
+    );
+    onSubmit(form, async (data) => {
+      await api('/auth/forgot', { method: 'POST', body: data });
+      wrapEl.replaceChildren(
+        h('h2', 'Check your email'),
+        h('p', 'If there’s an account for that address, a reset link is on its way. It works for 60 minutes.'),
+        h('p.muted.small', 'Nothing after a few minutes? Check your spam folder.'),
+        textLink('Back to log in', () => go('login')),
+      );
     });
+    wrapEl.append(form, textLink('Back to log in', () => go('login')));
+    return wrapEl;
+  }
+
+  function resetForm() {
+    const form = h('form', { novalidate: true },
+      h('h2', 'Choose a new password'),
+      field('New password', h('input', { type: 'password', name: 'password', autocomplete: 'new-password', minlength: 8, required: true }), 'At least 8 characters.'),
+      h('button.btn.primary.block', { type: 'submit' }, 'Save new password'),
+    );
+    return h('div',
+      onSubmit(form, async (data) => {
+        await api('/auth/reset', { method: 'POST', body: { token: resetToken, password: data.password } });
+        history.replaceState(null, '', '/');
+        onDone();
+      }),
+      textLink('Back to log in', () => { history.replaceState(null, '', '/'); go('login'); }),
+    );
   }
 
   function signupForm() {

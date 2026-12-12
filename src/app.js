@@ -72,7 +72,17 @@ const wrap = (fn) => (req, res, next) => {
   }
 };
 
-function createApp({ db, uploadDir, secureCookies = false, trustProxy = false }) {
+const RESET_MINUTES = 60;
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+function createApp({
+  db,
+  uploadDir,
+  secureCookies = false,
+  trustProxy = false,
+  publicUrl = '',
+  sendMail = async () => {},
+}) {
   fs.mkdirSync(uploadDir, { recursive: true });
   const removeFile = (name) => {
     try {
@@ -188,6 +198,71 @@ function createApp({ db, uploadDir, secureCookies = false, trustProxy = false })
     loginAttempts.delete(key);
     db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(new Date().toISOString());
     auth.createSession(db, res, user.id, secureCookies);
+    res.json({ ok: true });
+  }));
+
+  // Forgot password: always answers the same way, so it can't be used to find out
+  // which emails have accounts. The link is only sent when the account exists.
+  api.post('/auth/forgot', wrap(async (req, res) => {
+    const email = str(req.body.email, 'Email', { max: 200 }).toLowerCase();
+    const key = `forgot|${req.ip}`;
+    throttle(key);
+    recordFailure(key);
+    const done = () => res.json({ ok: true });
+
+    const user = db.prepare('SELECT id, name, email FROM users WHERE email = ?').get(email);
+    if (!user) return done();
+
+    const now = Date.now();
+    db.prepare('DELETE FROM password_resets WHERE expires_at < ?').run(new Date(now).toISOString());
+    // At most one email per account per minute.
+    const recent = db.prepare('SELECT 1 FROM password_resets WHERE user_id = ? AND expires_at > ?')
+      .get(user.id, new Date(now + (RESET_MINUTES - 1) * 60e3).toISOString());
+    if (recent) return done();
+
+    const token = crypto.randomBytes(32).toString('base64url');
+    db.prepare('INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
+      .run(sha256(token), user.id, new Date(now + RESET_MINUTES * 60e3).toISOString());
+
+    const base = (publicUrl || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    const link = `${base}/?reset=${token}`;
+    try {
+      await sendMail({
+        to: user.email,
+        subject: 'Reset your EatAtRandom password',
+        text:
+          `Hi ${user.name},\n\n` +
+          `Someone (hopefully you) asked to reset the password for your EatAtRandom account.\n\n` +
+          `To choose a new password, open this link within ${RESET_MINUTES} minutes:\n\n${link}\n\n` +
+          `If you didn't ask for this, you can ignore this email. Your password won't change.\n`,
+      });
+    } catch (err) {
+      console.error('Could not send password reset email:', err.message);
+    }
+    done();
+  }));
+
+  api.post('/auth/reset', wrap((req, res) => {
+    const token = typeof req.body.token === 'string' ? req.body.token : '';
+    const password = typeof req.body.password === 'string' ? req.body.password : '';
+    if (password.length < 8) throw bad('Password must be at least 8 characters.');
+    if (password.length > 200) throw bad('Password is too long.');
+    const row = token
+      ? db.prepare('SELECT user_id FROM password_resets WHERE token_hash = ? AND expires_at > ?')
+        .get(sha256(token), new Date().toISOString())
+      : null;
+    if (!row) throw bad('This reset link is invalid or has expired. Please ask for a new one.');
+
+    tx(db, () => {
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(auth.hashPassword(password), row.user_id);
+      // Every reset link and every existing login for this account stops working.
+      db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(row.user_id);
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.user_id);
+    });
+    // Lift any wrong-password lockout for this account.
+    const { email } = db.prepare('SELECT email FROM users WHERE id = ?').get(row.user_id);
+    for (const k of loginAttempts.keys()) if (k.endsWith(`|${email}`)) loginAttempts.delete(k);
+    auth.createSession(db, res, row.user_id, secureCookies);
     res.json({ ok: true });
   }));
 

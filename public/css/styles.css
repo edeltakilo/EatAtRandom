@@ -102,6 +102,8 @@ main { max-width: 1180px; margin: 0 auto; padding: clamp(18px, 3vw, 36px) clamp(
 .btn.ghost:hover { background: var(--line-2); color: var(--ink); }
 .btn.danger { color: var(--tomato-d); border-color: var(--tomato-d); box-shadow: 0 2px 0 var(--tomato-d); }
 .btn.sm { padding: 5px 11px; font-size: .85rem; }
+.text-link { display: inline-block; margin-top: 14px; padding: 0; background: none; border: 0; color: var(--ink-2); font: inherit; font-size: .9rem; text-decoration: underline; cursor: pointer; }
+.text-link:hover { color: var(--ink); }
 .btn.block { width: 100%; }
 .icon-btn { border: none; background: transparent; cursor: pointer; color: var(--ink-3); padding: 4px 7px; border-radius: 8px; font-size: 1rem; line-height: 1; }
 .icon-btn:hover { background: var(--line-2); color: var(--tomato-d); }

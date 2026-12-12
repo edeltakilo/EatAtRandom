@@ -2,6 +2,7 @@
 const path = require('node:path');
 const { openDb } = require('./db');
 const { createApp } = require('./app');
+const { createMailer } = require('./mailer');
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT = path.join(__dirname, '..');
@@ -15,6 +16,8 @@ const app = createApp({
   uploadDir: UPLOAD_DIR,
   secureCookies: PROD,
   trustProxy: process.env.TRUST_PROXY === '1',
+  publicUrl: process.env.PUBLIC_URL || '',
+  sendMail: createMailer({ from: process.env.MAIL_FROM, sendmailPath: process.env.SENDMAIL_PATH }),
 });
 
 app.listen(PORT, () => {

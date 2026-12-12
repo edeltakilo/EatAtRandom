@@ -175,3 +175,56 @@ test('login, logout, wrong password and cross-site block', async () => {
   });
   assert.equal(res.status, 403);
 });
+
+test('forgot password: email link resets password once, old logins end', async () => {
+  const sent = [];
+  const app = createApp({
+    db: openDb(':memory:'),
+    uploadDir,
+    publicUrl: 'https://eatatrandom.example/',
+    sendMail: async (msg) => { sent.push(msg); },
+  });
+  const srv = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const post = (path, body, cookie) => fetch(url + path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+    body: JSON.stringify(body),
+  });
+  try {
+    const signup = await post('/api/auth/signup', { name: 'Rita', email: 'rita@example.com', password: 'oldpassword1', workspaceName: 'R' });
+    const oldCookie = signup.headers.get('set-cookie').split(';')[0];
+
+    // Unknown email: same answer, no email sent.
+    let r = await post('/api/auth/forgot', { email: 'nobody@example.com' });
+    assert.equal(r.status, 200);
+    assert.equal(sent.length, 0);
+
+    r = await post('/api/auth/forgot', { email: 'RITA@example.com' });
+    assert.equal(r.status, 200);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].to, 'rita@example.com');
+    const link = sent[0].text.match(/https:\/\/eatatrandom\.example\/\?reset=([\w-]+)/);
+    assert.ok(link, 'email contains reset link on the public URL');
+    const token = link[1];
+
+    // A second request within a minute doesn't send another email.
+    await post('/api/auth/forgot', { email: 'rita@example.com' });
+    assert.equal(sent.length, 1);
+
+    assert.equal((await post('/api/auth/reset', { token: 'wrong', password: 'newpassword1' })).status, 400);
+    assert.equal((await post('/api/auth/reset', { token, password: 'short' })).status, 400);
+
+    r = await post('/api/auth/reset', { token, password: 'newpassword1' });
+    assert.equal(r.status, 200);
+    assert.ok(r.headers.get('set-cookie'), 'logged in after reset');
+
+    // Link works only once; old session is gone; old password fails; new one works.
+    assert.equal((await post('/api/auth/reset', { token, password: 'another-pass1' })).status, 400);
+    assert.equal((await fetch(`${url}/api/restaurants`, { headers: { cookie: oldCookie } })).status, 401);
+    assert.equal((await post('/api/auth/login', { email: 'rita@example.com', password: 'oldpassword1' })).status, 401);
+    assert.equal((await post('/api/auth/login', { email: 'rita@example.com', password: 'newpassword1' })).status, 200);
+  } finally {
+    srv.close();
+  }
+});
