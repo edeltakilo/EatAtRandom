@@ -1,5 +1,6 @@
 import { api, h, mount, toast, toastError, confirmDialog, emptyState, mealTag, parseDate, fmtDateTime, plural, MEALS, MEAL_LABEL } from '../ui.js';
-import { recordOrders } from './orders.js';
+import { recordOrders, foodReady } from './orders.js';
+import { exportButtons } from './stats.js';
 
 export async function renderHistory(view) {
   let spins = await api('/spins?limit=500');
@@ -37,7 +38,7 @@ export async function renderHistory(view) {
           h('div.m', d.toLocaleDateString(undefined, { month: 'short' })), h('div.d', d.getDate())),
         h('div', { style: { minWidth: 0 } },
           h('div', s.restaurant_id ? h('a', { href: `#/restaurants/${s.restaurant_id}` }, h('b', s.restaurant_name)) : h('b', s.restaurant_name), ' ', mealTag(s.meal_type)),
-          h('div.small.muted', `${fmtDateTime(s.created_at)} · beat ${plural(s.candidates.length - 1, 'other')}${s.spun_by_name ? ` · spun by ${s.spun_by_name}` : ''}`),
+          h('div.small.muted', `${fmtDateTime(s.created_at)} · beat ${plural(s.candidates.length - 1, 'other')}${s.respins ? ` · after ${plural(s.respins, 'respin')}` : ''}${s.spun_by_name ? ` · spun by ${s.spun_by_name}` : ''}`),
           h('div.small.muted.truncate', { title: s.candidates.map((c) => c.name).join(', ') }, 'On the wheel: ', s.candidates.map((c) => c.name).join(', ')),
         ),
         h('div.row',
@@ -46,6 +47,11 @@ export async function renderHistory(view) {
               if (await recordOrders({ restaurantId: s.restaurant_id, spinId: s.id, mealType: s.meal_type })) reload();
             } catch (err) { toastError(err); }
           } }, s.order_count ? `Orders (${s.order_count})` : 'Record orders') : null,
+          s.order_count && s.restaurant_id ? h('button.btn.sm', { type: 'button', title: 'Tell everyone on this order the food has arrived', onclick: async () => {
+            try {
+              await foodReady({ spinId: s.id });
+            } catch (err) { toastError(err); }
+          } }, '🔔 Food\u2019s here') : null,
           h('button.icon-btn', { type: 'button', 'aria-label': 'Delete spin', title: 'Delete from history', onclick: async () => {
             if (!(await confirmDialog('Delete this spin?', `${s.restaurant_name} on ${fmtDateTime(s.created_at)}. Orders stay on record.`))) return;
             try {
@@ -61,7 +67,7 @@ export async function renderHistory(view) {
   }
 
   mount(view,
-    h('div.page-head', h('div', h('h1', 'Past winners'), h('p', 'Every spin, what was on the wheel, and what people ordered.'))),
+    h('div.page-head', h('div', h('h1', 'Past winners'), h('p', 'Every spin, what was on the wheel, and what people ordered.')), exportButtons()),
     h('div.toolbar', filterWrap),
     h('div.card', listEl),
   );

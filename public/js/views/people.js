@@ -7,11 +7,13 @@ export async function renderPeople(view) {
   function render() {
     if (!people.length) return mount(listEl, emptyState('🧑‍🍳', 'No one here yet.'));
     mount(listEl, h('ul.list', people.map((p) => h('li',
-      h('a.grow', { href: `#/people/${p.id}` }, h('b', p.name)),
+      h('a.grow', { href: `#/people/${p.id}`, style: { minWidth: 0 } }, h('b', p.name),
+        p.has_account ? h('span.tag', { style: { marginLeft: '6px' }, title: 'Has an EatAtRandom login' }, 'account') : null,
+        h('div.small.muted.truncate', p.email || (p.has_account ? '' : 'No email \u2014 won\u2019t get \u201cfood\u2019s here\u201d messages'))),
       h('span.muted.small', plural(p.order_count, 'order')),
       h('span.muted.small', { style: { minWidth: '110px', textAlign: 'right' } }, p.last_order_on ? `last ${fmtDate(p.last_order_on, { month: 'short', day: 'numeric' })}` : '—'),
-      h('button.icon-btn', { type: 'button', 'aria-label': `Rename ${p.name}`, title: 'Rename', onclick: () => rename(p) }, '✎'),
-      h('button.icon-btn', { type: 'button', 'aria-label': `Remove ${p.name}`, title: 'Remove', onclick: async () => {
+      h('button.icon-btn', { type: 'button', 'aria-label': `Edit ${p.name}`, title: 'Edit', onclick: () => rename(p) }, '✎'),
+      p.has_account ? null : h('button.icon-btn', { type: 'button', 'aria-label': `Remove ${p.name}`, title: 'Remove', onclick: async () => {
         if (!(await confirmDialog(`Remove ${p.name}?`, `Their ${plural(p.order_count, 'order')} will be deleted too.`, 'Remove'))) return;
         try {
           await api(`/people/${p.id}`, { method: 'DELETE' });
@@ -23,8 +25,12 @@ export async function renderPeople(view) {
   }
 
   async function rename(p) {
-    const ok = await modal(`Rename ${p.name}`, (close) => onSubmit(h('form',
+    const ok = await modal(`Edit ${p.name}`, (close) => onSubmit(h('form',
       field('Name', h('input', { type: 'text', name: 'name', value: p.name, maxlength: 80 })),
+      p.has_account
+        ? h('p.small.muted', `${p.name} has an account, so they manage their own email and phone under \u201cMy account\u201d.`)
+        : field('Email (optional)', h('input', { type: 'email', name: 'email', value: p.email || '', maxlength: 200 }),
+          'Used only to tell them when their food arrives.'),
       h('div.row', { style: { justifyContent: 'flex-end' } }, h('button.btn.primary', { type: 'submit' }, 'Save')),
     ), async (data) => {
       await api(`/people/${p.id}`, { method: 'PATCH', body: data });
@@ -38,6 +44,7 @@ export async function renderPeople(view) {
 
   const addForm = onSubmit(h('form.row', { style: { alignItems: 'end' } },
     h('div', { style: { flex: 1, minWidth: '200px' } }, field('Add a person', h('input', { type: 'text', name: 'name', maxlength: 80, placeholder: 'Name' }))),
+    h('div', { style: { flex: 1, minWidth: '200px' } }, field('Email (optional)', h('input', { type: 'email', name: 'email', maxlength: 200, placeholder: 'For \u201cfood\u2019s here\u201d messages' }))),
     h('button.btn.primary', { type: 'submit', style: { marginBottom: '12px' } }, 'Add'),
   ), async (data) => {
     await api('/people', { method: 'POST', body: data });

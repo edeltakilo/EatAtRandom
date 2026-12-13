@@ -1,7 +1,7 @@
 import { api, h, mount, toast, toastError, mealChips, emptyState, field, onSubmit, MEAL_LABEL } from '../ui.js';
 import { Wheel, sliceColor, tickSound, winSound, confetti } from '../wheel.js';
 import { session } from '../main.js';
-import { recordOrders } from './orders.js';
+import { recordOrders, foodReady } from './orders.js';
 
 const MAX_WHEEL = 40;
 
@@ -22,6 +22,13 @@ export async function renderSpin(view) {
   let wheelIds = store.ids.filter((rid) => byId().has(rid));
   let meal = store.meal;
   let lastResult = null;
+  // After a spin the group either accepts the pick or respins. A respun result is
+  // thrown away on the server, so it never shows up in history or stats.
+  let pending = false;
+  const locked = () => {
+    if (pending) toast('Accept or respin the current pick first.', 'error');
+    return pending;
+  };
 
   const canvas = h('canvas', { role: 'img', 'aria-label': 'Restaurant wheel' });
   const pointer = h('div.wheel-pointer', { 'aria-hidden': 'true' });
@@ -71,6 +78,7 @@ export async function renderSpin(view) {
         h('span.swatch', { style: { background: it.color } }),
         h('span.grow.truncate', it.name, map.get(it.id)?.saved ? null : h('span.tag.unsaved', { style: { marginLeft: '6px' } }, 'one-off')),
         h('button.icon-btn', { type: 'button', 'aria-label': `Remove ${it.name} from wheel`, title: 'Remove', disabled: wheel.spinning || null, onclick: () => {
+          if (locked()) return;
           wheelIds = wheelIds.filter((x) => x !== it.id);
           persist();
           renderAll();
@@ -95,7 +103,7 @@ export async function renderSpin(view) {
   }
 
   function toggle(rid) {
-    if (wheel.spinning) return;
+    if (wheel.spinning || locked()) return;
     if (wheelIds.includes(rid)) wheelIds = wheelIds.filter((x) => x !== rid);
     else if (wheelIds.length >= MAX_WHEEL) return toast(`The wheel holds up to ${MAX_WHEEL} places.`, 'error');
     else wheelIds = [...wheelIds, rid];
@@ -116,6 +124,7 @@ export async function renderSpin(view) {
       h('button.btn.primary.sm', { type: 'submit' }, 'Add to wheel'),
     ),
   ), async (data) => {
+    if (pending) throw new Error('Accept or respin the current pick first.');
     if (wheelIds.length >= MAX_WHEEL) throw new Error(`The wheel holds up to ${MAX_WHEEL} places.`);
     const r = await api('/restaurants', { method: 'POST', body: { name: data.name, saved: data.saved } });
     restaurants = [...restaurants, { ...r, win_count: 0, order_count: 0 }];
@@ -126,24 +135,24 @@ export async function renderSpin(view) {
     renderAll();
   });
 
-  async function spin() {
+
+  async function spin({ respin = false } = {}) {
     if (wheel.spinning || wheelIds.length < 2) return;
     spinBtn.disabled = true;
+    const body = { restaurant_ids: wheelIds, meal_type: meal };
+    if (respin && lastResult) body.respin_of = lastResult.spin_id;
     resultWrap.replaceChildren();
     let res;
     try {
-      res = await api('/spins', { method: 'POST', body: { restaurant_ids: wheelIds, meal_type: meal } });
+      res = await api('/spins', { method: 'POST', body });
     } catch (err) {
       spinBtn.disabled = false;
+      if (respin) showResult();
       return toastError(err);
     }
-    // The server echoes candidates in our order; land on its pick.
+    spinBtn.hidden = true;
     renderWheel();
-    spinBtn.disabled = true;
-    spinBtn.textContent = 'Spinning…';
     await wheel.spinTo(res.winner_index);
-    spinBtn.textContent = 'SPIN AGAIN';
-    spinBtn.disabled = false;
     renderWheel();
     wheel.idle = false; // keep the winner under the pointer
     wheel.winner = res.winner_index;
@@ -151,32 +160,55 @@ export async function renderSpin(view) {
     if (store.sound) winSound();
     confetti();
     lastResult = res;
+    pending = true;
     showResult();
     resultWrap.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
-  spinBtn.addEventListener('click', spin);
+  spinBtn.addEventListener('click', () => spin());
+
+  function accept() {
+    pending = false;
+    spinBtn.hidden = false;
+    spinBtn.disabled = false;
+    spinBtn.textContent = 'SPIN AGAIN';
+    showResult();
+  }
 
   function showResult() {
     const res = lastResult;
+    const respinNote = res.respins ? h('div.respins', `after ${res.respins} respin${res.respins === 1 ? '' : 's'}`) : null;
+    if (pending) {
+      mount(resultWrap, h('div.winner-card',
+        h('div.eyebrow', `${MEAL_LABEL[meal]} is at…`),
+        h('h2', res.winner.name),
+        respinNote,
+        h('div.row',
+          h('button.btn.accept', { type: 'button', onclick: accept }, '✅ Accept'),
+          h('button.btn', { type: 'button', onclick: () => spin({ respin: true }) }, '🔄 Respin'),
+        ),
+      ));
+      return;
+    }
+    let ordered = false;
+    const foodBtn = h('button.btn', { type: 'button', hidden: true, onclick: async () => {
+      try {
+        await foodReady({ spinId: res.spin_id });
+      } catch (err) { toastError(err); }
+    } }, '🔔 Food\u2019s here!');
     mount(resultWrap, h('div.winner-card',
       h('div.eyebrow', `${MEAL_LABEL[meal]} is at…`),
       h('h2', res.winner.name),
+      respinNote,
       h('div.row',
         h('button.btn.primary', { type: 'button', onclick: async () => {
           try {
-            await recordOrders({ restaurantId: res.winner.id, spinId: res.spin_id, mealType: meal });
+            const n = await recordOrders({ restaurantId: res.winner.id, spinId: res.spin_id, mealType: meal });
+            if (n) ordered = true;
+            foodBtn.hidden = !ordered;
           } catch (err) { toastError(err); }
         } }, '📝 Record orders'),
+        foodBtn,
         h('a.btn', { href: `#/restaurants/${res.winner.id}` }, 'Menus & usuals'),
-        h('button.btn.ghost', { type: 'button', title: 'Remove this result from history', onclick: async () => {
-          try {
-            await api(`/spins/${res.spin_id}`, { method: 'DELETE' });
-            resultWrap.replaceChildren();
-            wheel.winner = -1;
-            wheel.draw();
-            toast('Spin discarded — it won’t count in history.');
-          } catch (err) { toastError(err); }
-        } }, 'Discard'),
       ),
     ));
   }
@@ -191,14 +223,14 @@ export async function renderSpin(view) {
       onWheelList,
       h('div.row', { style: { marginTop: '6px' } },
         h('button.btn.sm', { type: 'button', onclick: () => {
-          if (wheel.spinning) return;
+          if (wheel.spinning || locked()) return;
           const saved = restaurants.filter((r) => r.saved).map((r) => r.id);
           wheelIds = [...new Set([...wheelIds, ...saved])].slice(0, MAX_WHEEL);
           persist();
           renderAll();
         } }, 'Add all saved'),
         h('button.btn.ghost.sm', { type: 'button', onclick: () => {
-          if (wheel.spinning) return;
+          if (wheel.spinning || locked()) return;
           wheelIds = [];
           persist();
           renderAll();
@@ -226,7 +258,7 @@ export async function renderSpin(view) {
   renderAll();
 
   const onKey = (e) => {
-    if (e.code === 'Space' && e.target === document.body) {
+    if (e.code === 'Space' && e.target === document.body && !pending) {
       e.preventDefault();
       spin();
     }

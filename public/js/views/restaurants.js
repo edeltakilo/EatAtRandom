@@ -1,8 +1,8 @@
 import {
   api, h, mount, toast, toastError, modal, confirmDialog, field, onSubmit, emptyState, mealTag, mealChips,
-  fmtDate, timeAgo, plural, MEALS, MEAL_LABEL, PALETTE,
+  fmtDate, timeAgo, plural, today, MEALS, MEAL_LABEL, PALETTE,
 } from '../ui.js';
-import { recordOrders } from './orders.js';
+import { recordOrders, foodReady } from './orders.js';
 
 function restaurantForm(r = {}) {
   return h('form', { novalidate: true },
@@ -209,9 +209,15 @@ export async function renderRestaurant(view, rid) {
   function ordersCard() {
     return h('div.card',
       h('div.row.between', h('h2', { style: { margin: 0 } }, 'Who ordered what'),
-        h('button.btn.primary.sm', { type: 'button', onclick: async () => {
-          if (await recordOrders({ restaurantId: r.id }).catch(toastError)) reload();
-        } }, '+ Record orders')),
+        h('div.row',
+          r.orders.some((o) => o.ordered_on === today()) ? h('button.btn.sm', { type: 'button', title: 'Tell everyone who ordered from here today', onclick: async () => {
+            try {
+              await foodReady({ restaurantId: r.id, orderedOn: today() });
+            } catch (err) { toastError(err); }
+          } }, '🔔 Food\u2019s here') : null,
+          h('button.btn.primary.sm', { type: 'button', onclick: async () => {
+            if (await recordOrders({ restaurantId: r.id }).catch(toastError)) reload();
+          } }, '+ Record orders'))),
       r.usuals.length
         ? h('div', { style: { marginTop: '14px' } }, h('h3', 'The usuals'),
           h('ul.list', r.usuals.map((u) => h('li',

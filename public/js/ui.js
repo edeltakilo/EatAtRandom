@@ -211,3 +211,9 @@ export function onSubmit(form, handler) {
   });
   return form;
 }
+
+/** "+15558675309" → "(555) 867-5309"; other countries are left as stored. */
+export function fmtPhone(p) {
+  const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(p || '');
+  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : p || '';
+}

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>EatAtRandom admin</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/styles.css">
+  <script type="module" src="/js/admin.js"></script>
+</head>
+<body class="admin">
+  <header class="topbar">
+    <a class="brand" href="/ear-admin" aria-label="EatAtRandom admin home">
+      <img src="/favicon.svg" alt="" width="28" height="28">
+      <span>Eat<b>At</b>Random <small class="admin-badge">admin</small></span>
+    </a>
+    <nav class="nav" id="admin-nav" aria-label="Admin" hidden>
+      <a href="#/" data-route="home">Dashboard</a>
+      <a href="#/people" data-route="people">Find a person</a>
+      <a href="/">Back to the app</a>
+    </nav>
+  </header>
+  <main id="view" tabindex="-1"></main>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+</body>
+</html>

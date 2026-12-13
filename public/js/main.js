@@ -7,7 +7,7 @@ import { renderHistory } from './views/history.js';
 import { renderStats } from './views/stats.js';
 import { renderWorkspace } from './views/workspace.js';
 
-export const session = { user: null, workspace: null };
+export const session = { user: null, workspace: null, features: {} };
 
 const routes = [
   [/^spin$/, renderSpin, 'spin'],
@@ -27,6 +27,7 @@ export async function refreshSession() {
   const me = await api('/me');
   session.user = me.user;
   session.workspace = me.workspace || null;
+  session.features = me.features || {};
   document.getElementById('topbar').hidden = !session.user;
   if (session.workspace) document.getElementById('nav-workspace').textContent = session.workspace.name;
 }

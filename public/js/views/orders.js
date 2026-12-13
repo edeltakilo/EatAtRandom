@@ -1,4 +1,4 @@
-import { api, h, modal, toast, field, today, MEAL_LABEL } from '../ui.js';
+import { api, h, modal, toast, field, today, fmtDateTime, MEAL_LABEL } from '../ui.js';
 
 /**
  * Modal for recording what everybody ordered from a restaurant.
@@ -94,6 +94,61 @@ export async function recordOrders({ restaurantId, spinId = null, mealType = 'lu
       h('div.row', { style: { justifyContent: 'flex-end' } },
         h('button.btn.ghost', { type: 'button', onclick: () => close(0) }, 'Cancel'),
         h('button.btn.primary', { type: 'submit' }, 'Save orders'),
+      ),
+    );
+  });
+}
+
+/**
+ * "Food's here!" — previews who will be told (and how), then sends.
+ * Pass { spinId } or { restaurantId, orderedOn }. Resolves true if sent.
+ */
+export async function foodReady({ spinId, restaurantId, orderedOn }) {
+  const q = spinId ? `spin_id=${spinId}` : `restaurant_id=${restaurantId}&ordered_on=${orderedOn}`;
+  const p = await api(`/notify/preview?${q}`);
+  if (!p.recipients.length) {
+    toast('Record some orders first, then you can tell everyone the food is here.', 'error');
+    return false;
+  }
+  const note = h('input', { type: 'text', maxlength: 200, placeholder: 'e.g. It’s in the kitchen on 3' });
+  const errorEl = h('div.form-error', { role: 'alert' });
+  const unreachable = p.recipients.filter((r) => !r.email && !r.text);
+  const last = p.sent[0];
+
+  return modal(`Food’s here from ${p.restaurant.name}!`, (close) => {
+    const send = async (e) => {
+      e.preventDefault();
+      errorEl.textContent = '';
+      const btn = e.submitter;
+      if (btn) btn.disabled = true;
+      try {
+        const body = { note: note.value, ...(spinId ? { spin_id: spinId } : { restaurant_id: restaurantId, ordered_on: orderedOn }) };
+        const r = await api('/notify/food-ready', { method: 'POST', body });
+        const parts = [`${r.emailed} email${r.emailed === 1 ? '' : 's'}`];
+        if (p.sms_enabled) parts.push(`${r.texted} text${r.texted === 1 ? '' : 's'}`);
+        toast(`Sent! ${parts.join(', ')}.${r.unreachable.length ? ` Couldn’t reach: ${r.unreachable.join(', ')}.` : ''}`);
+        close(true);
+      } catch (err) {
+        errorEl.textContent = err.message;
+        if (btn) btn.disabled = false;
+      }
+    };
+    return h('form', { onsubmit: send },
+      last ? h('p.notice', `Already sent ${fmtDateTime(last.created_at)}${last.sent_by_name ? ` by ${last.sent_by_name}` : ''}. Sending again will message everyone again.`) : null,
+      h('p.muted.small', 'Everyone below gets a message that their order has arrived.'),
+      h('ul.list', p.recipients.map((r) => h('li',
+        h('div.grow', h('b', r.name), h('div.small.muted.truncate', r.items.join(', '))),
+        r.email ? h('span.tag', { title: 'Email' }, '✉ email') : null,
+        r.text ? h('span.tag', { title: 'Text message' }, '💬 text') : null,
+        !r.email && !r.text ? h('span.tag.unsaved', { title: 'No email on file' }, 'no contact') : null,
+      ))),
+      unreachable.length ? h('p.small.muted', 'People marked “no contact” don’t have an email on file. Add one on the ',
+        h('a', { href: '#/people', onclick: () => close(false) }, 'People page'), '.') : null,
+      h('div', { style: { marginTop: '12px' } }, field('Add a note (optional)', note)),
+      errorEl,
+      h('div.row', { style: { justifyContent: 'flex-end' } },
+        h('button.btn.ghost', { type: 'button', onclick: () => close(false) }, 'Cancel'),
+        h('button.btn.primary', { type: 'submit' }, `🔔 Tell ${p.recipients.length === 1 ? p.recipients[0].name : `all ${p.recipients.length}`}`),
       ),
     );
   });
