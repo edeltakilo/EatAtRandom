@@ -32,6 +32,8 @@ body {
   color: var(--ink);
   font: 16px/1.5 var(--sans);
   min-height: 100vh;
+  display: flex;
+  flex-direction: column;
 }
 h1, h2, h3 { font-family: var(--display); line-height: 1.15; margin: 0 0 .4em; letter-spacing: -0.01em; }
 h1 { font-size: clamp(1.8rem, 3.5vw, 2.6rem); }
@@ -68,7 +70,8 @@ img { max-width: 100%; }
   .brand { justify-content: center; }
 }
 
-main { max-width: 1180px; margin: 0 auto; padding: clamp(18px, 3vw, 36px) clamp(14px, 3vw, 32px) 80px; outline: none; }
+main { flex: 1 0 auto; width: 100%; max-width: 1180px; margin: 0 auto; padding: clamp(18px, 3vw, 36px) clamp(14px, 3vw, 32px) 80px; outline: none; }
+main:focus-visible { outline: none; }
 
 /* ---------- primitives */
 .card { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: clamp(16px, 2.2vw, 24px); }
@@ -306,3 +309,6 @@ fieldset.serves legend, fieldset.catering-box legend { font-weight: 700; font-si
 .saved-picker .picker-foot { margin-top: 10px; }
 .catering-info { margin-top: 3px; color: var(--ink-2); white-space: pre-wrap; }
 .picker-foot .text-link { margin-top: 0; font-size: inherit; }
+
+/* Copyright line at the bottom of every page */
+.site-footer { flex-shrink: 0; text-align: center; padding: 18px 16px 24px; font-size: .8rem; color: var(--ink-3); }
