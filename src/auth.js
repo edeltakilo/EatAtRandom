@@ -58,10 +58,10 @@ function destroySession(db, req, res) {
   res.clearCookie(COOKIE, { path: '/' });
 }
 
-/** Middleware: attaches req.user ({id, name, email, role, workspace_id}) when logged in. */
+/** Middleware: attaches req.user ({id, name, email, phone, sms_opt_in, role, workspace_id}) when logged in. */
 function loadUser(db) {
   const find = db.prepare(`
-    SELECT u.id, u.name, u.email, u.role, u.workspace_id
+    SELECT u.id, u.name, u.email, u.phone, u.sms_opt_in, u.role, u.workspace_id
     FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > ?`);
   return (req, _res, next) => {

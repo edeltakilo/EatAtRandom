@@ -15,6 +15,15 @@ function bars(rows, { label, value, sub, color, fmt = (v) => v, link }) {
   }));
 }
 
+/** "Download for Excel" links for orders and spins (CSV opens in Excel, Numbers and Google Sheets). */
+export function exportButtons() {
+  const tz = new Date().getTimezoneOffset();
+  return h('div.row',
+    h('a.btn.sm', { href: '/api/export/orders.csv', download: '', title: 'Every recorded order, as a spreadsheet' }, '⬇ Orders spreadsheet'),
+    h('a.btn.sm', { href: `/api/export/spins.csv?tz=${tz}`, download: '', title: 'Every spin, as a spreadsheet' }, '⬇ Spins spreadsheet'),
+  );
+}
+
 function card(title, sub, body) {
   return h('div.card', h('h2', title), sub ? h('p.muted.small', sub) : null, body);
 }
@@ -54,7 +63,7 @@ export async function renderStats(view) {
   })) : h('p.muted.small', 'Not enough data yet.');
 
   mount(view,
-    h('div.page-head', h('div', h('h1', 'Stats'), h('p', 'Numbers on where your team eats and what it orders.'))),
+    h('div.page-head', h('div', h('h1', 'Stats'), h('p', 'Numbers on where your team eats and what it orders.')), exportButtons()),
     kpis,
     h('div.grid-3',
       card('Most visited', 'Times each place won the wheel.',

@@ -102,7 +102,34 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 
 CREATE INDEX IF NOT EXISTS idx_restaurants_ws ON restaurants(workspace_id);
+-- Signups and account deletions, so the admin dashboard can show gains and losses.
+CREATE TABLE IF NOT EXISTS account_events (
+  id INTEGER PRIMARY KEY,
+  type TEXT NOT NULL CHECK (type IN ('signup','deleted')),
+  user_id INTEGER,
+  workspace_id INTEGER,
+  email TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- "Food's here" messages that were sent.
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY,
+  workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  spin_id INTEGER REFERENCES spins(id) ON DELETE SET NULL,
+  restaurant_id INTEGER REFERENCES restaurants(id) ON DELETE SET NULL,
+  ordered_on TEXT NOT NULL,
+  sent_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  note TEXT NOT NULL DEFAULT '',
+  emailed INTEGER NOT NULL DEFAULT 0,
+  texted INTEGER NOT NULL DEFAULT 0,
+  unreachable INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_people_ws ON people(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_events ON account_events(type, created_at);
+CREATE INDEX IF NOT EXISTS idx_notifications ON notifications(workspace_id, restaurant_id, ordered_on);
 CREATE INDEX IF NOT EXISTS idx_spins_ws ON spins(workspace_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_orders_ws ON orders(workspace_id, ordered_on);
 CREATE INDEX IF NOT EXISTS idx_orders_restaurant ON orders(restaurant_id);
@@ -116,7 +143,34 @@ function openDb(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
+  migrate(db);
   return db;
+}
+
+/** Columns added after v1. Each is added only if it isn't there yet. */
+const COLUMNS = [
+  ['users', 'phone', "TEXT NOT NULL DEFAULT ''"],
+  ['users', 'sms_opt_in', 'INTEGER NOT NULL DEFAULT 0'],
+  ['people', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL'],
+  ['people', 'email', "TEXT NOT NULL DEFAULT ''"],
+  ['spins', 'respins', 'INTEGER NOT NULL DEFAULT 0'],
+];
+
+function migrate(db) {
+  for (const [table, column, type] of COLUMNS) {
+    const has = db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+    if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_people_user ON people(user_id)');
+  // v1 accounts had no signup event; backfill so totals line up.
+  db.exec(`INSERT INTO account_events (type, user_id, workspace_id, email, created_at)
+    SELECT 'signup', u.id, u.workspace_id, u.email, u.created_at FROM users u
+    WHERE NOT EXISTS (SELECT 1 FROM account_events e WHERE e.type = 'signup' AND e.user_id = u.id)`);
+  // Link each v1 account to the person record with the same name in its workplace.
+  db.exec(`UPDATE people SET user_id = (
+      SELECT u.id FROM users u WHERE u.workspace_id = people.workspace_id AND u.name = people.name COLLATE NOCASE LIMIT 1)
+    WHERE user_id IS NULL AND EXISTS (
+      SELECT 1 FROM users u WHERE u.workspace_id = people.workspace_id AND u.name = people.name COLLATE NOCASE)`);
 }
 
 /** Run fn inside a transaction; rolls back on throw. */

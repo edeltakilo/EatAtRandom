@@ -7,8 +7,13 @@ const multer = require('multer');
 const { tx } = require('./db');
 const auth = require('./auth');
 const { buildStats } = require('./stats');
+const { createAdminRouter } = require('./admin');
+const { registerNotifyRoutes } = require('./notify');
+const { registerExportRoutes } = require('./export');
 
-const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'catering'];
+const {
+  MEAL_TYPES, HttpError, bad, notFound, str, mealType, id, isoDate, website, wrap, phone, email: emailField,
+} = require('./util');
 const MENU_MIME = {
   'application/pdf': '.pdf',
   'image/png': '.png',
@@ -17,60 +22,6 @@ const MENU_MIME = {
   'image/gif': '.gif',
 };
 const MAX_WHEEL = 40;
-
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-const bad = (msg) => new HttpError(400, msg);
-const notFound = (what = 'Not found') => new HttpError(404, what);
-
-/** Trimmed string field with a max length; required unless opts.optional. */
-function str(value, field, { max = 200, optional = false } = {}) {
-  const v = typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim();
-  if (!v && !optional) throw bad(`${field} is required.`);
-  if (v.length > max) throw bad(`${field} must be at most ${max} characters.`);
-  return v;
-}
-function mealType(value, fallback = 'lunch') {
-  const v = value == null || value === '' ? fallback : String(value).toLowerCase();
-  if (!MEAL_TYPES.includes(v)) throw bad(`Meal type must be one of: ${MEAL_TYPES.join(', ')}.`);
-  return v;
-}
-function id(value, field = 'id') {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n <= 0) throw bad(`Invalid ${field}.`);
-  return n;
-}
-function isoDate(value) {
-  if (value == null || value === '') return new Date().toISOString().slice(0, 10);
-  const v = String(value);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) throw bad('Date must be YYYY-MM-DD.');
-  return v;
-}
-function website(value) {
-  const v = str(value, 'Website', { max: 300, optional: true });
-  if (!v) return '';
-  const withScheme = /^https?:\/\//i.test(v) ? v : `https://${v}`;
-  try {
-    const u = new URL(withScheme);
-    if (!['http:', 'https:'].includes(u.protocol)) throw new Error();
-    return u.toString();
-  } catch {
-    throw bad('Website must be a valid http(s) address.');
-  }
-}
-
-const wrap = (fn) => (req, res, next) => {
-  try {
-    const out = fn(req, res, next);
-    if (out && typeof out.catch === 'function') out.catch(next);
-  } catch (err) {
-    next(err);
-  }
-};
 
 const RESET_MINUTES = 60;
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -82,7 +33,11 @@ function createApp({
   trustProxy = false,
   publicUrl = '',
   sendMail = async () => {},
+  sendSms = null, // async (toE164, body) => void, or null when texting isn't set up
+  adminEmails = [],
 }) {
+  const admins = new Set(adminEmails.map((e) => String(e).trim().toLowerCase()).filter(Boolean));
+  const isAdmin = (user) => Boolean(user && admins.has(user.email.toLowerCase()));
   fs.mkdirSync(uploadDir, { recursive: true });
   const removeFile = (name) => {
     try {
@@ -145,11 +100,33 @@ function createApp({
     else entry.count += 1;
   }
 
+  /**
+   * Gives an account its own entry on the People list (so orders can be recorded under it).
+   * Reuses an unclaimed person with the same name; otherwise makes a new one.
+   */
+  function linkPersonToUser(wsId, userId, name, userEmail) {
+    const existing = db.prepare('SELECT id, user_id FROM people WHERE workspace_id = ? AND name = ? COLLATE NOCASE').get(wsId, name);
+    if (existing && !existing.user_id) {
+      db.prepare('UPDATE people SET user_id = ? WHERE id = ?').run(userId, existing.id);
+      return;
+    }
+    let label = name;
+    if (existing) label = `${name} (${userEmail.split('@')[0]})`.slice(0, 80);
+    for (let n = 2; db.prepare('SELECT 1 FROM people WHERE workspace_id = ? AND name = ? COLLATE NOCASE').get(wsId, label); n++) {
+      label = `${name} ${n}`;
+    }
+    db.prepare('INSERT INTO people (workspace_id, name, user_id) VALUES (?, ?, ?)').run(wsId, label, userId);
+  }
+
+  const logEvent = (type, user) => db.prepare('INSERT INTO account_events (type, user_id, workspace_id, email) VALUES (?, ?, ?, ?)')
+    .run(type, user.id, user.workspace_id, user.email);
+
   api.post('/auth/signup', wrap((req, res) => {
     const name = str(req.body.name, 'Your name', { max: 80 });
-    const email = str(req.body.email, 'Email', { max: 200 }).toLowerCase();
+    const email = emailField(req.body.email);
+    const phoneNumber = phone(req.body.phone);
+    const smsOptIn = phoneNumber && req.body.sms_opt_in ? 1 : 0;
     const password = typeof req.body.password === 'string' ? req.body.password : '';
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw bad('Please enter a valid email.');
     if (password.length < 8) throw bad('Password must be at least 8 characters.');
     if (password.length > 200) throw bad('Password is too long.');
     if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) {
@@ -174,11 +151,12 @@ function createApp({
         role = 'owner';
       }
       const uid = Number(
-        db.prepare('INSERT INTO users (workspace_id, email, name, password_hash, role) VALUES (?, ?, ?, ?, ?)')
-          .run(workspaceId, email, name, auth.hashPassword(password), role).lastInsertRowid,
+        db.prepare(`INSERT INTO users (workspace_id, email, name, phone, sms_opt_in, password_hash, role)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`)
+          .run(workspaceId, email, name, phoneNumber, smsOptIn, auth.hashPassword(password), role).lastInsertRowid,
       );
-      // Everyone who signs up can also have orders recorded under their name.
-      db.prepare('INSERT OR IGNORE INTO people (workspace_id, name) VALUES (?, ?)').run(workspaceId, name);
+      linkPersonToUser(workspaceId, uid, name, email);
+      logEvent('signup', { id: uid, workspace_id: workspaceId, email });
       return uid;
     });
     auth.createSession(db, res, userId, secureCookies);
@@ -275,7 +253,11 @@ function createApp({
     if (!req.user) return res.json({ user: null });
     const ws = db.prepare('SELECT id, name, invite_code, created_at FROM workspaces WHERE id = ?')
       .get(req.user.workspace_id);
-    res.json({ user: req.user, workspace: ws });
+    res.json({
+      user: { ...req.user, is_admin: isAdmin(req.user) },
+      workspace: ws,
+      features: { sms: Boolean(sendSms) },
+    });
   }));
 
   // Everything below requires a logged-in user and is scoped to their workspace.
@@ -283,7 +265,7 @@ function createApp({
 
   // ----------------------------------------------------------- workspace
   api.get('/workspace/members', wrap((req, res) => {
-    res.json(db.prepare('SELECT id, name, email, role, created_at FROM users WHERE workspace_id = ? ORDER BY name')
+    res.json(db.prepare('SELECT id, name, email, phone, role, created_at FROM users WHERE workspace_id = ? ORDER BY name COLLATE NOCASE')
       .all(req.user.workspace_id));
   }));
 
@@ -297,6 +279,104 @@ function createApp({
     const code = auth.newInviteCode();
     db.prepare('UPDATE workspaces SET invite_code = ? WHERE id = ?').run(code, req.user.workspace_id);
     res.json({ invite_code: code });
+  }));
+
+  const getMember = (wsId, uid) => {
+    const m = db.prepare('SELECT id, name, email, role, workspace_id FROM users WHERE id = ? AND workspace_id = ?').get(uid, wsId);
+    if (!m) throw notFound('Member not found.');
+    return m;
+  };
+
+  /** Deletes a login. Their name stays on the People list so order history is kept. */
+  function deleteUser(user) {
+    tx(db, () => {
+      db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+      logEvent('deleted', user);
+    });
+  }
+
+  /** Deletes a whole workplace, including uploaded menu files. */
+  function deleteWorkspace(wsId) {
+    const files = db.prepare(`SELECT m.stored_name FROM menus m JOIN restaurants r ON r.id = m.restaurant_id
+      WHERE r.workspace_id = ?`).all(wsId);
+    tx(db, () => {
+      for (const u of db.prepare('SELECT id, email, workspace_id FROM users WHERE workspace_id = ?').all(wsId)) {
+        logEvent('deleted', u);
+      }
+      db.prepare('DELETE FROM workspaces WHERE id = ?').run(wsId);
+    });
+    for (const f of files) removeFile(f.stored_name);
+  }
+
+  // Owner removes someone from the workplace (deletes their login).
+  api.delete('/workspace/members/:id', auth.requireOwner, wrap((req, res) => {
+    const m = getMember(req.user.workspace_id, id(req.params.id));
+    if (m.id === req.user.id) throw bad('To leave, delete your own account from \u201cMy account\u201d.');
+    deleteUser(m);
+    res.json({ ok: true });
+  }));
+
+  // Owner hands the workplace to someone else.
+  api.post('/workspace/members/:id/owner', auth.requireOwner, wrap((req, res) => {
+    const m = getMember(req.user.workspace_id, id(req.params.id));
+    if (m.id === req.user.id) return res.json({ ok: true });
+    tx(db, () => {
+      db.prepare("UPDATE users SET role = 'owner' WHERE id = ?").run(m.id);
+      db.prepare("UPDATE users SET role = 'member' WHERE id = ?").run(req.user.id);
+    });
+    res.json({ ok: true });
+  }));
+
+  // -------------------------------------------------------------- account
+  api.patch('/account', wrap((req, res) => {
+    const u = req.user;
+    const name = req.body.name !== undefined ? str(req.body.name, 'Your name', { max: 80 }) : u.name;
+    const email = req.body.email !== undefined ? emailField(req.body.email) : u.email;
+    const phoneNumber = req.body.phone !== undefined ? phone(req.body.phone) : u.phone;
+    const smsOptIn = phoneNumber && (req.body.sms_opt_in !== undefined ? req.body.sms_opt_in : u.sms_opt_in) ? 1 : 0;
+    if (email !== u.email && db.prepare('SELECT 1 FROM users WHERE email = ? AND id != ?').get(email, u.id)) {
+      throw new HttpError(409, 'Another account already uses that email.');
+    }
+    tx(db, () => {
+      db.prepare('UPDATE users SET name = ?, email = ?, phone = ?, sms_opt_in = ? WHERE id = ?')
+        .run(name, email, phoneNumber, smsOptIn, u.id);
+      if (name !== u.name) {
+        const clash = db.prepare('SELECT 1 FROM people WHERE workspace_id = ? AND name = ? COLLATE NOCASE AND (user_id IS NULL OR user_id != ?)')
+          .get(u.workspace_id, name, u.id);
+        if (!clash) db.prepare('UPDATE people SET name = ? WHERE user_id = ?').run(name, u.id);
+      }
+    });
+    res.json({ ok: true });
+  }));
+
+  api.post('/account/password', wrap((req, res) => {
+    const current = typeof req.body.current_password === 'string' ? req.body.current_password : '';
+    const next = typeof req.body.new_password === 'string' ? req.body.new_password : '';
+    const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
+    if (!auth.verifyPassword(current, row.password_hash)) throw bad('Your current password is incorrect.');
+    if (next.length < 8) throw bad('New password must be at least 8 characters.');
+    if (next.length > 200) throw bad('Password is too long.');
+    tx(db, () => {
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(auth.hashPassword(next), req.user.id);
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
+    });
+    auth.createSession(db, res, req.user.id, secureCookies);
+    res.json({ ok: true });
+  }));
+
+  api.delete('/account', wrap((req, res) => {
+    const password = typeof req.body.password === 'string' ? req.body.password : '';
+    const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
+    if (!auth.verifyPassword(password, row.password_hash)) throw bad('Password is incorrect.');
+    const others = db.prepare('SELECT COUNT(*) AS n FROM users WHERE workspace_id = ? AND id != ?')
+      .get(req.user.workspace_id, req.user.id).n;
+    if (req.user.role === 'owner' && others > 0) {
+      throw bad('You own this workplace. Make someone else the owner first, then delete your account.');
+    }
+    if (others === 0) deleteWorkspace(req.user.workspace_id);
+    else deleteUser(req.user);
+    auth.destroySession(db, req, res);
+    res.json({ ok: true, workspace_deleted: others === 0 });
   }));
 
   // -------------------------------------------------------------- people
@@ -315,23 +395,31 @@ function createApp({
 
   api.get('/people', wrap((req, res) => {
     res.json(db.prepare(`
-      SELECT p.id, p.name, p.created_at,
-        COUNT(o.id) AS order_count,
-        MAX(o.ordered_on) AS last_order_on
-      FROM people p LEFT JOIN orders o ON o.person_id = p.id
+      SELECT p.id, p.name, p.created_at, p.user_id,
+        CASE WHEN p.user_id IS NOT NULL THEN u.email ELSE p.email END AS email,
+        (p.user_id IS NOT NULL) AS has_account,
+        COALESCE(u.sms_opt_in, 0) AS can_text,
+        (SELECT COUNT(*) FROM orders o WHERE o.person_id = p.id) AS order_count,
+        (SELECT MAX(o.ordered_on) FROM orders o WHERE o.person_id = p.id) AS last_order_on
+      FROM people p LEFT JOIN users u ON u.id = p.user_id
       WHERE p.workspace_id = ?
-      GROUP BY p.id ORDER BY p.name COLLATE NOCASE`).all(req.user.workspace_id));
+      ORDER BY p.name COLLATE NOCASE`).all(req.user.workspace_id));
   }));
 
   api.post('/people', wrap((req, res) => {
-    res.status(201).json(findOrCreatePerson(req.user.workspace_id, req.body.name));
+    const contact = emailField(req.body.email, { optional: true });
+    const p = findOrCreatePerson(req.user.workspace_id, req.body.name);
+    if (contact && !p.user_id) db.prepare('UPDATE people SET email = ? WHERE id = ?').run(contact, p.id);
+    res.status(201).json(getPerson(req.user.workspace_id, p.id));
   }));
 
   api.patch('/people/:id', wrap((req, res) => {
     const p = getPerson(req.user.workspace_id, id(req.params.id));
-    const name = str(req.body.name, 'Name', { max: 80 });
+    const name = req.body.name !== undefined ? str(req.body.name, 'Name', { max: 80 }) : p.name;
+    // People with an account manage their own email from "My account".
+    const contact = req.body.email !== undefined && !p.user_id ? emailField(req.body.email, { optional: true }) : p.email;
     try {
-      db.prepare('UPDATE people SET name = ? WHERE id = ?').run(name, p.id);
+      db.prepare('UPDATE people SET name = ?, email = ? WHERE id = ?').run(name, contact, p.id);
     } catch {
       throw new HttpError(409, 'Someone with that name already exists.');
     }
@@ -340,6 +428,7 @@ function createApp({
 
   api.delete('/people/:id', wrap((req, res) => {
     const p = getPerson(req.user.workspace_id, id(req.params.id));
+    if (p.user_id) throw bad(`${p.name} has an account. The workplace owner can remove them from the Workplace page.`);
     db.prepare('DELETE FROM people WHERE id = ?').run(p.id);
     res.json({ ok: true });
   }));
@@ -552,19 +641,38 @@ function createApp({
       return { id: r.id, name: r.name };
     });
     const mt = mealType(req.body.meal_type);
+
+    // Respin: the previous result is thrown away (it never counts in history or stats),
+    // and the new spin remembers how many times the group respun.
+    let respins = 0;
+    let replaced = null;
+    if (req.body.respin_of) {
+      replaced = db.prepare('SELECT id, respins FROM spins WHERE id = ? AND workspace_id = ?').get(id(req.body.respin_of, 'spin'), wsId);
+      if (!replaced) throw notFound('The spin to redo was not found.');
+      if (db.prepare('SELECT 1 FROM orders WHERE spin_id = ?').get(replaced.id)) {
+        throw bad('Orders were already recorded for that spin, so it can\u2019t be respun.');
+      }
+      respins = replaced.respins + 1;
+    }
+
+    // Every restaurant on the wheel has exactly the same chance: a uniform pick from a
+    // cryptographically secure random source. No weighting of any kind.
     const winnerIndex = crypto.randomInt(candidates.length);
     const winner = candidates[winnerIndex];
-    const sid = Number(db.prepare(`
-      INSERT INTO spins (workspace_id, restaurant_id, restaurant_name, meal_type, candidates, spun_by)
-      VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(wsId, winner.id, winner.name, mt, JSON.stringify(candidates), req.user.id).lastInsertRowid);
-    res.status(201).json({ spin_id: sid, winner_index: winnerIndex, winner, candidates });
+    const sid = tx(db, () => {
+      if (replaced) db.prepare('DELETE FROM spins WHERE id = ?').run(replaced.id);
+      return Number(db.prepare(`
+        INSERT INTO spins (workspace_id, restaurant_id, restaurant_name, meal_type, candidates, spun_by, respins)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(wsId, winner.id, winner.name, mt, JSON.stringify(candidates), req.user.id, respins).lastInsertRowid);
+    });
+    res.status(201).json({ spin_id: sid, winner_index: winnerIndex, winner, candidates, respins });
   }));
 
   api.get('/spins', wrap((req, res) => {
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 500);
     const rows = db.prepare(`
-      SELECT s.id, s.restaurant_id, s.restaurant_name, s.meal_type, s.candidates, s.created_at,
+      SELECT s.id, s.restaurant_id, s.restaurant_name, s.meal_type, s.candidates, s.created_at, s.respins,
         u.name AS spun_by_name,
         (SELECT COUNT(*) FROM orders o WHERE o.spin_id = s.id) AS order_count
       FROM spins s LEFT JOIN users u ON u.id = s.spun_by
@@ -644,6 +752,10 @@ function createApp({
     res.json(buildStats(db, req.user.workspace_id));
   }));
 
+  registerNotifyRoutes(api, { db, sendMail, sendSms });
+  registerExportRoutes(api, { db });
+  api.use('/admin', createAdminRouter({ db, isAdmin }));
+
   api.use((_req, res) => res.status(404).json({ error: 'Not found.' }));
 
   // ------------------------------------------------------------- static
@@ -654,6 +766,12 @@ function createApp({
     index: 'index.html',
     setHeaders: (res) => res.set('Cache-Control', 'no-cache'),
   }));
+  // Site owner's dashboard. The page itself is public; its data needs an admin login.
+  app.get(['/ear-admin', '/ear-admin/*'], (_req, res) => {
+    res.set('Cache-Control', 'no-cache');
+    res.set('X-Robots-Tag', 'noindex');
+    res.sendFile(path.join(publicDir, 'admin.html'));
+  });
   app.get('*', (_req, res) => res.sendFile(path.join(publicDir, 'index.html')));
 
   // -------------------------------------------------------------- errors

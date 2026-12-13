@@ -95,8 +95,12 @@ export function renderAuth(onDone) {
     };
     renderMode();
     const form = h('form', { novalidate: true },
-      field('Your name', h('input', { type: 'text', name: 'name', autocomplete: 'name', maxlength: 80 })),
-      field('Email', h('input', { type: 'email', name: 'email', autocomplete: 'email' })),
+      field('Your name', h('input', { type: 'text', name: 'name', autocomplete: 'name', maxlength: 80, required: true })),
+      field('Email', h('input', { type: 'email', name: 'email', autocomplete: 'email', required: true })),
+      field('Mobile phone (optional)', h('input', { type: 'tel', name: 'phone', autocomplete: 'tel', maxlength: 30, placeholder: '(555) 123-4567' })),
+      h('label.check.small', { style: { marginBottom: '12px' } },
+        h('input', { type: 'checkbox', name: 'sms_opt_in' }),
+        'Text me when my food arrives. Msg & data rates may apply; reply STOP to opt out.'),
       field('Password', h('input', { type: 'password', name: 'password', autocomplete: 'new-password', minlength: 8 }), 'At least 8 characters.'),
       modeWrap,
       h('button.btn.primary.block', { type: 'submit' }, 'Create free account'),
