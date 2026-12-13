@@ -12,6 +12,11 @@ function createAdminRouter({ db, isAdmin }) {
   r.use((req, res, next) => (isAdmin(req.user) ? next() : res.status(404).json({ error: 'Not found.' })));
 
   const count = (sql, ...args) => db.prepare(sql).get(...args).n;
+  const RESTAURANT_COLUMNS = `r.id, r.name, r.cuisine, r.address, r.phone, r.website, r.saved, r.created_at,
+        (SELECT COUNT(*) FROM spins s WHERE s.restaurant_id = r.id) AS wins,
+        (SELECT MAX(s.created_at) FROM spins s WHERE s.restaurant_id = r.id) AS last_won_at,
+        (SELECT COUNT(*) FROM orders o WHERE o.restaurant_id = r.id) AS orders,
+        (SELECT COUNT(*) FROM menus m WHERE m.restaurant_id = r.id) AS menus`;
   const since = (modifier) => `datetime('now', '${modifier}')`;
 
   r.get('/summary', wrap((_req, res) => {
@@ -65,12 +70,24 @@ function createAdminRouter({ db, isAdmin }) {
       SELECT u.id, u.name, u.email, u.phone, u.sms_opt_in, u.role, u.created_at,
         (SELECT COUNT(*) FROM orders o JOIN people p ON p.id = o.person_id WHERE p.user_id = u.id) AS orders
       FROM users u WHERE u.workspace_id = ? ORDER BY u.role = 'owner' DESC, u.name COLLATE NOCASE`).all(w.id);
+    w.restaurant_list = db.prepare(`SELECT ${RESTAURANT_COLUMNS} FROM restaurants r
+      WHERE r.workspace_id = ? ORDER BY r.saved DESC, r.name COLLATE NOCASE`).all(w.id);
     w.people_without_accounts = db.prepare('SELECT COUNT(*) AS n FROM people WHERE workspace_id = ? AND user_id IS NULL').get(w.id).n;
     w.restaurants = db.prepare('SELECT COUNT(*) AS n FROM restaurants WHERE workspace_id = ? AND saved = 1').get(w.id).n;
     w.spins = db.prepare('SELECT COUNT(*) AS n FROM spins WHERE workspace_id = ?').get(w.id).n;
     w.orders = db.prepare('SELECT COUNT(*) AS n FROM orders WHERE workspace_id = ?').get(w.id).n;
     w.last_spin_at = db.prepare('SELECT MAX(created_at) AS t FROM spins WHERE workspace_id = ?').get(w.id).t;
     res.json(w);
+  }));
+
+  // Every restaurant in every workplace. One-off picks only when asked for.
+  r.get('/restaurants', wrap((req, res) => {
+    const all = req.query.include_oneoff === '1';
+    res.json(db.prepare(`
+      SELECT ${RESTAURANT_COLUMNS}, w.id AS workspace_id, w.name AS workspace_name
+      FROM restaurants r JOIN workspaces w ON w.id = r.workspace_id
+      ${all ? '' : 'WHERE r.saved = 1'}
+      ORDER BY r.created_at DESC LIMIT 10000`).all());
   }));
 
   // Search people across every workplace by name, email or phone.

@@ -124,7 +124,86 @@ async function renderWorkplace(wid) {
     ),
     h('div.card', h('h2', `Employees (${w.members.length})`),
       sortableTable(columns, w.members, { initial: { key: 'name', dir: 'asc' } })),
+    h('div.card', h('h2', `Restaurants (${w.restaurant_list.length})`),
+      w.restaurant_list.length
+        ? sortableTable(restaurantColumns({ withWorkplace: false }), w.restaurant_list, { initial: { key: 'name', dir: 'asc' } })
+        : h('p.muted', 'No restaurants yet.')),
   );
+}
+
+const restaurantColumns = ({ withWorkplace }) => [
+  { key: 'name', label: 'Restaurant', render: (r) => h('div', h('b', r.name), r.saved ? null : h('span.tag.unsaved', { style: { marginLeft: '6px' } }, 'one-off'),
+    r.website ? h('div.small', h('a', { href: r.website, target: '_blank', rel: 'noopener noreferrer' }, 'website \u2197')) : null) },
+  { key: 'cuisine', label: 'Cuisine', render: (r) => r.cuisine || h('span.muted', '\u2014') },
+  withWorkplace ? { key: 'workspace_name', label: 'Workplace', render: (r) => h('a', { href: `#/w/${r.workspace_id}`, onclick: (e) => e.stopPropagation() }, r.workspace_name) } : null,
+  { key: 'address', label: 'Address', render: (r) => h('span.small', r.address || '') },
+  { key: 'wins', label: 'Picked', defaultDir: 'desc' },
+  { key: 'orders', label: 'Orders', defaultDir: 'desc' },
+  { key: 'menus', label: 'Menus', defaultDir: 'desc' },
+  { key: 'created_at', label: 'Added', defaultDir: 'desc', render: (r) => fmtDate(r.created_at) },
+].filter(Boolean);
+
+async function renderRestaurants() {
+  let includeOneoff = false;
+  let grouped = false;
+  let rows = await api('/admin/restaurants');
+  const search = h('input', { type: 'search', placeholder: 'Search name, cuisine, address or workplace\u2026', 'aria-label': 'Search restaurants' });
+  const oneoff = h('input', { type: 'checkbox' });
+  const body = h('div');
+  const countEl = h('span');
+  const viewChips = h('div.chips', { role: 'group', 'aria-label': 'View' });
+
+  function render() {
+    mount(viewChips, [[false, 'Every restaurant'], [true, 'Grouped by name']].map(([g, label]) =>
+      h('button.chip', { type: 'button', 'aria-pressed': String(grouped === g), onclick: () => { grouped = g; render(); } }, label)));
+    const q = search.value.trim().toLowerCase();
+    const match = rows.filter((r) => !q || [r.name, r.cuisine, r.address, r.workspace_name].some((v) => (v || '').toLowerCase().includes(q)));
+    if (!grouped) {
+      countEl.textContent = `${match.length} restaurant${match.length === 1 ? '' : 's'}`;
+      mount(body, sortableTable(restaurantColumns({ withWorkplace: true }), match, { initial: { key: 'created_at', dir: 'desc' } }));
+      return;
+    }
+    // Same place saved by several workplaces: group by name, ignoring case and extra spaces.
+    const groups = new Map();
+    for (const r of match) {
+      const key = r.name.toLowerCase().replace(/\s+/g, ' ').trim();
+      const g = groups.get(key) || { name: r.name, workplaces: new Set(), cuisines: new Set(), wins: 0, orders: 0 };
+      g.workplaces.add(r.workspace_name);
+      if (r.cuisine) g.cuisines.add(r.cuisine);
+      g.wins += r.wins;
+      g.orders += r.orders;
+      groups.set(key, g);
+    }
+    const list = [...groups.values()].map((g) => ({ ...g, workplace_count: g.workplaces.size, workplace_names: [...g.workplaces].join(', '), cuisine: [...g.cuisines].join(', ') }));
+    countEl.textContent = `${list.length} unique name${list.length === 1 ? '' : 's'}`;
+    mount(body, sortableTable([
+      { key: 'name', label: 'Restaurant', render: (g) => h('b', g.name) },
+      { key: 'cuisine', label: 'Cuisine' },
+      { key: 'workplace_count', label: 'Saved by', defaultDir: 'desc', render: (g) => h('span', { title: g.workplace_names }, `${g.workplace_count} workplace${g.workplace_count === 1 ? '' : 's'}`) },
+      { key: 'workplace_names', label: 'Workplaces', render: (g) => h('span.small', g.workplace_names) },
+      { key: 'wins', label: 'Picked', defaultDir: 'desc' },
+      { key: 'orders', label: 'Orders', defaultDir: 'desc' },
+    ], list, { initial: { key: 'workplace_count', dir: 'desc' } }));
+  }
+
+  search.addEventListener('input', render);
+  oneoff.addEventListener('change', async () => {
+    includeOneoff = oneoff.checked;
+    try {
+      rows = await api(`/admin/restaurants${includeOneoff ? '?include_oneoff=1' : ''}`);
+      render();
+    } catch (err) { toastError(err); }
+  });
+
+  mount(view,
+    h('div.page-head', h('div', h('h1', 'Restaurants'), h('p', 'Every restaurant saved in every workplace.'))),
+    h('div.card',
+      h('div.row.between', { style: { marginBottom: '12px' } }, h('div.row', viewChips, h('span.muted.small', countEl)), search),
+      h('label.check.small', { style: { marginBottom: '12px' } }, oneoff, 'Include one-off picks that weren\u2019t saved'),
+      body,
+    ),
+  );
+  render();
 }
 
 async function renderPeopleSearch() {
@@ -172,12 +251,13 @@ function renderLogin(message) {
 // ---------------------------------------------------------------- router
 async function route() {
   const path = location.hash.replace(/^#\/?/, '');
-  for (const a of nav.querySelectorAll('a[data-route]')) a.classList.toggle('active', a.dataset.route === (path.startsWith('people') ? 'people' : 'home'));
+  for (const a of nav.querySelectorAll('a[data-route]')) a.classList.toggle('active', a.dataset.route === (['people', 'restaurants'].includes(path) ? path : 'home'));
   mount(view, h('div.loading', 'Loading…'));
   try {
     const m = path.match(/^w\/(\d+)$/);
     if (m) await renderWorkplace(m[1]);
     else if (path === 'people') await renderPeopleSearch();
+    else if (path === 'restaurants') await renderRestaurants();
     else await renderHome();
   } catch (err) {
     if (err.status === 401) return renderLogin('Your session ended. Please log in again.');

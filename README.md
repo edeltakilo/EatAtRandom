@@ -16,7 +16,7 @@ A free, web-based lunch roulette for workplaces. Save your team's restaurants, p
 - **Menu items and orders.** Record what each person ordered from each restaurant. People don't need a login to have orders recorded under their name. EatAtRandom remembers each person's "usual" and can fill it in for you.
 - **History.** Every past winner: what was on the wheel, who spun it, and the orders for that meal.
 - **Spreadsheet export.** Download every order or every spin as a CSV file that opens in Excel, Numbers or Google Sheets.
-- **Admin dashboard** at `/ear-admin` for the site owner: total users with gains and losses over the last 24 hours, 7 and 30 days; all workplaces, searchable and sortable; each workplace's employees; and a search for any person across every workplace.
+- **Admin dashboard** at `/ear-admin` for the site owner: total users with gains and losses over the last 24 hours, 7 and 30 days; all workplaces, searchable and sortable; each workplace's employees and restaurants; every saved restaurant across all workplaces (also grouped by name, to see which places many workplaces share); and a search for any person across every workplace.
 - **Stats.** Most visited places, most ordered dishes, biggest eaters, everyone's go-to dish, spins by meal, weekday and month, luckiest and unluckiest restaurants (wins vs. fair odds), and saved places that are overdue for a visit.
 
 ## Running it
