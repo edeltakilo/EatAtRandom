@@ -1,6 +1,6 @@
 import {
   api, h, mount, toast, toastError, modal, confirmDialog, field, onSubmit, emptyState, mealTag, mealChips,
-  fmtDate, timeAgo, plural, today, MEALS, MEAL_LABEL, PALETTE,
+  fmtDate, timeAgo, plural, today, servesList, MEALS, MEAL_LABEL, PALETTE,
 } from '../ui.js';
 import { recordOrders, foodReady } from './orders.js';
 
@@ -13,6 +13,12 @@ function restaurantForm(r = {}) {
     ),
     field('Address', h('input', { type: 'text', name: 'address', value: r.address || '', maxlength: 200 })),
     field('Website or online ordering link', h('input', { type: 'url', name: 'website', value: r.website || '', maxlength: 300, placeholder: 'https://' })),
+    h('fieldset.serves',
+      h('legend', 'Serves'),
+      h('div.serves-row', MEALS.map((m) => h('label.check',
+        h('input', { type: 'checkbox', name: `meal_${m}`, checked: servesList(r).includes(m) }), MEAL_LABEL[m]))),
+      h('div.small.muted', 'The wheel uses this to suggest places for each meal.'),
+    ),
     field('Notes', h('textarea', { name: 'notes', maxlength: 1000, placeholder: 'Closed Mondays, ask for extra napkins…' }, r.notes || '')),
     h('label.check', { style: { marginBottom: '8px' } }, h('input', { type: 'checkbox', name: 'saved', checked: r.saved ?? true }), 'Keep on our saved list'),
   );
@@ -24,7 +30,10 @@ async function editRestaurant(r) {
     form.append(h('div.row', { style: { justifyContent: 'flex-end' } },
       h('button.btn.ghost', { type: 'button', onclick: () => close(null) }, 'Cancel'),
       h('button.btn.primary', { type: 'submit' }, r.id ? 'Save changes' : 'Add restaurant')));
-    return onSubmit(form, async (data) => {
+    return onSubmit(form, async (raw) => {
+      const data = { ...raw, meals: MEALS.filter((m) => raw[`meal_${m}`]) };
+      for (const m of MEALS) delete data[`meal_${m}`];
+      if (!data.meals.length) throw new Error('Pick at least one meal this place serves.');
       const saved = r.id
         ? await api(`/restaurants/${r.id}`, { method: 'PATCH', body: data })
         : await api('/restaurants', { method: 'POST', body: data });
@@ -57,6 +66,7 @@ export async function renderRestaurants(view) {
     mount(grid, h('div.r-grid', list.map((r, i) => h('a.r-card', { href: `#/restaurants/${r.id}`, style: { '--accent': PALETTE[i % PALETTE.length] } },
       h('div.row.between', h('h3.truncate', r.name), r.saved ? null : h('span.tag.unsaved', 'one-off')),
       h('div.muted.small.truncate', [r.cuisine, r.address].filter(Boolean).join(' · ') || ' '),
+      servesList(r).length < MEALS.length ? h('div.serves-tags', servesList(r).map((m) => mealTag(m))) : null,
       h('div.meta',
         h('span', h('b', r.win_count), ' wins'),
         h('span', h('b', r.order_count), ' orders'),
@@ -255,6 +265,7 @@ export async function renderRestaurant(view, rid) {
             r.website ? h('a', { href: r.website, target: '_blank', rel: 'noopener noreferrer' }, 'Website ↗') : null,
             h('span', `Picked ${plural(r.win_count, 'time')}`),
           ),
+          h('div.serves-tags', h('span.small.muted', 'Serves '), servesList(r).map((m) => mealTag(m))),
           r.notes ? h('p.muted', { style: { marginTop: '8px', whiteSpace: 'pre-wrap' } }, r.notes) : null,
         ),
         h('div.row',

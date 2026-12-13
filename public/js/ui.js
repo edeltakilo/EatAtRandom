@@ -150,6 +150,13 @@ export const today = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
+/** The meals a restaurant serves (older records count as serving everything). */
+export function servesList(r) {
+  const list = String(r?.meals ?? MEALS.join(',')).split(',').filter((m) => MEALS.includes(m));
+  return list.length ? list : MEALS;
+}
+export const serves = (r, meal) => servesList(r).includes(meal);
+
 export function mealTag(meal) {
   return h(`span.tag.${meal}`, MEAL_LABEL[meal] || meal);
 }

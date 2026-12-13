@@ -154,6 +154,9 @@ const COLUMNS = [
   ['people', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL'],
   ['people', 'email', "TEXT NOT NULL DEFAULT ''"],
   ['spins', 'respins', 'INTEGER NOT NULL DEFAULT 0'],
+  ['spins', 'headcount', 'INTEGER'],
+  ['spins', 'notes', "TEXT NOT NULL DEFAULT ''"],
+  ['restaurants', 'meals', "TEXT NOT NULL DEFAULT 'breakfast,lunch,dinner,catering'"],
 ];
 
 function migrate(db) {
