@@ -24,6 +24,14 @@ function mealType(value, fallback = 'lunch') {
   if (!MEAL_TYPES.includes(v)) throw bad(`Meal type must be one of: ${MEAL_TYPES.join(', ')}.`);
   return v;
 }
+/** Which meals a restaurant serves, stored as a comma list in MEAL_TYPES order. */
+function meals(value) {
+  const list = Array.isArray(value) ? value : String(value ?? '').split(',');
+  const set = new Set(list.map((m) => String(m).trim().toLowerCase()).filter(Boolean));
+  for (const m of set) if (!MEAL_TYPES.includes(m)) throw bad(`Meal type must be one of: ${MEAL_TYPES.join(', ')}.`);
+  if (!set.size) throw bad('Pick at least one meal this place serves.');
+  return MEAL_TYPES.filter((m) => set.has(m)).join(',');
+}
 function id(value, field = 'id') {
   const n = Number(value);
   if (!Number.isInteger(n) || n <= 0) throw bad(`Invalid ${field}.`);
@@ -77,4 +85,4 @@ function email(value, { optional = false, field = 'Email' } = {}) {
   return v;
 }
 
-module.exports = { MEAL_TYPES, HttpError, bad, notFound, str, mealType, id, isoDate, website, wrap, phone, email };
+module.exports = { MEAL_TYPES, HttpError, bad, notFound, str, mealType, meals, id, isoDate, website, wrap, phone, email };

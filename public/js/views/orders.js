@@ -3,9 +3,13 @@ import { api, h, modal, toast, field, today, fmtDateTime, MEAL_LABEL } from '../
 /**
  * Modal for recording what everybody ordered from a restaurant.
  * Rows left blank are skipped. Resolves to the number of orders saved.
+ * Catering spins also get a headcount and notes, which can be saved on their own.
  */
 export async function recordOrders({ restaurantId, spinId = null, mealType = 'lunch' }) {
-  const [restaurant, people] = await Promise.all([api(`/restaurants/${restaurantId}`), api('/people')]);
+  const catering = mealType === 'catering' && spinId;
+  const [restaurant, people, spin] = await Promise.all([
+    api(`/restaurants/${restaurantId}`), api('/people'), catering ? api(`/spins/${spinId}`) : null,
+  ]);
   const usual = new Map(restaurant.usuals.map((u) => [u.person_id, u.item]));
   const listId = `items-${restaurantId}`;
   const datalist = h('datalist', { id: listId }, restaurant.items.map((i) => h('option', { value: i.name })));
@@ -30,6 +34,17 @@ export async function recordOrders({ restaurantId, spinId = null, mealType = 'lu
   const dateInput = h('input', { type: 'date', value: today(), max: today() });
   const saveItems = h('input', { type: 'checkbox', checked: true });
   const errorEl = h('div.form-error', { role: 'alert' });
+  const headcount = h('input', { type: 'number', min: 1, max: 10000, step: 1, inputmode: 'numeric', value: spin?.headcount ?? '', placeholder: 'e.g. 25' });
+  const cateringNotes = h('textarea', { maxlength: 2000, rows: 3, placeholder: 'Delivery time, dietary needs, setup, who to call…' }, spin?.notes || '');
+  const cateringBox = catering ? h('fieldset.catering-box',
+    h('legend', 'Catering details'),
+    h('div.field-row',
+      field('Headcount', headcount, 'How many people to feed'),
+      field('Notes', cateringNotes),
+    ),
+  ) : null;
+  const cateringChanged = () => catering && (
+    String(spin.headcount ?? '') !== headcount.value.trim() || (spin.notes || '') !== cateringNotes.value.trim());
 
   return modal(`Orders from ${restaurant.name}`, (close) => {
     const fillUsuals = () => {
@@ -57,20 +72,29 @@ export async function recordOrders({ restaurantId, spinId = null, mealType = 'lu
           return;
         }
       }
-      if (!payloads.length) {
-        errorEl.textContent = 'Type at least one order, or close this window.';
+      const saveDetails = cateringChanged();
+      if (!payloads.length && !saveDetails) {
+        errorEl.textContent = catering
+          ? 'Add a headcount, notes or at least one order, or close this window.'
+          : 'Type at least one order, or close this window.';
         return;
       }
       const btn = e.submitter;
       if (btn) btn.disabled = true;
       try {
+        if (saveDetails) {
+          await api(`/spins/${spinId}`, { method: 'PATCH', body: { headcount: headcount.value.trim(), notes: cateringNotes.value.trim() } });
+        }
         for (const p of payloads) {
           await api('/orders', {
             method: 'POST',
             body: { ...p, restaurant_id: restaurantId, spin_id: spinId, ordered_on: dateInput.value, save_item: saveItems.checked, meal_type: mealType },
           });
         }
-        toast(`Saved ${payloads.length} order${payloads.length === 1 ? '' : 's'}.`);
+        const saved = [];
+        if (saveDetails) saved.push('catering details');
+        if (payloads.length) saved.push(`${payloads.length} order${payloads.length === 1 ? '' : 's'}`);
+        toast(`Saved ${saved.join(' and ')}.`);
         close(payloads.length);
       } catch (err) {
         errorEl.textContent = err.message;
@@ -79,6 +103,7 @@ export async function recordOrders({ restaurantId, spinId = null, mealType = 'lu
     };
     return h('form', { onsubmit: submit },
       datalist,
+      cateringBox,
       h('div.row.between', { style: { marginBottom: '10px' } },
         h('span.muted.small', `${MEAL_LABEL[mealType] || ''} · leave blank for anyone not ordering`),
         restaurant.usuals.length ? h('button.btn.sm', { type: 'button', onclick: fillUsuals }, 'Fill in the usuals') : null,
@@ -93,7 +118,7 @@ export async function recordOrders({ restaurantId, spinId = null, mealType = 'lu
       errorEl,
       h('div.row', { style: { justifyContent: 'flex-end' } },
         h('button.btn.ghost', { type: 'button', onclick: () => close(0) }, 'Cancel'),
-        h('button.btn.primary', { type: 'submit' }, 'Save orders'),
+        h('button.btn.primary', { type: 'submit' }, catering ? 'Save' : 'Save orders'),
       ),
     );
   });

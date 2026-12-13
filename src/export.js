@@ -52,16 +52,16 @@ function registerExportRoutes(api, { db }) {
   api.get('/export/spins.csv', wrap((req, res) => {
     const offset = tz(req);
     const rows = db.prepare(`
-      SELECT s.created_at, s.meal_type, s.restaurant_name, s.respins, s.candidates, u.name AS spun_by,
+      SELECT s.created_at, s.meal_type, s.restaurant_name, s.respins, s.headcount, s.notes, s.candidates, u.name AS spun_by,
         (SELECT COUNT(*) FROM orders o WHERE o.spin_id = s.id) AS orders
       FROM spins s LEFT JOIN users u ON u.id = s.spun_by
       WHERE s.workspace_id = ? ORDER BY s.created_at DESC, s.id DESC`).all(req.user.workspace_id);
     send(res, 'spins', toCsv(
-      ['Date', 'Time', 'Meal', 'Winner', 'Respins', 'Spun by', 'On the wheel', 'Orders recorded'],
+      ['Date', 'Time', 'Meal', 'Winner', 'Respins', 'Spun by', 'On the wheel', 'Orders recorded', 'Headcount', 'Notes'],
       rows.map((s) => {
         const { date, time } = localParts(s.created_at, offset);
         return [date, time, s.meal_type, s.restaurant_name, s.respins, s.spun_by || '',
-          JSON.parse(s.candidates).map((c) => c.name).join('; '), s.orders];
+          JSON.parse(s.candidates).map((c) => c.name).join('; '), s.orders, s.headcount ?? '', s.notes];
       }),
     ));
   }));

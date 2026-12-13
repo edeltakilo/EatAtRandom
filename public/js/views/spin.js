@@ -1,4 +1,4 @@
-import { api, h, mount, toast, toastError, mealChips, emptyState, field, onSubmit, MEAL_LABEL } from '../ui.js';
+import { api, h, mount, toast, toastError, mealChips, emptyState, field, onSubmit, serves, MEAL_LABEL } from '../ui.js';
 import { Wheel, sliceColor, tickSound, winSound, confetti } from '../wheel.js';
 import { session } from '../main.js';
 import { recordOrders, foodReady } from './orders.js';
@@ -21,6 +21,9 @@ export async function renderSpin(view) {
   // Drop anything that was deleted since last visit.
   let wheelIds = store.ids.filter((rid) => byId().has(rid));
   let meal = store.meal;
+  // Saved places are filtered to the chosen meal unless someone asks to see them all.
+  let showAllSaved = false;
+  const mealPlaces = () => `${MEAL_LABEL[meal].toLowerCase()} places`;
   let lastResult = null;
   // After a spin the group either accepts the pick or respins. A respun result is
   // thrown away on the server, so it never shows up in history or stats.
@@ -76,7 +79,9 @@ export async function renderSpin(view) {
     mount(onWheelList, items.length
       ? items.map((it) => h('li',
         h('span.swatch', { style: { background: it.color } }),
-        h('span.grow.truncate', it.name, map.get(it.id)?.saved ? null : h('span.tag.unsaved', { style: { marginLeft: '6px' } }, 'one-off')),
+        h('span.grow.truncate', it.name,
+          map.get(it.id)?.saved ? null : h('span.tag.unsaved', { style: { marginLeft: '6px' } }, 'one-off'),
+          serves(map.get(it.id), meal) ? null : h('span.tag.unsaved', { style: { marginLeft: '6px' }, title: `Not marked as serving ${MEAL_LABEL[meal].toLowerCase()}` }, `no ${MEAL_LABEL[meal].toLowerCase()}`)),
         h('button.icon-btn', { type: 'button', 'aria-label': `Remove ${it.name} from wheel`, title: 'Remove', disabled: wheel.spinning || null, onclick: () => {
           if (locked()) return;
           wheelIds = wheelIds.filter((x) => x !== it.id);
@@ -86,20 +91,43 @@ export async function renderSpin(view) {
       : h('li.muted.small', 'Nothing on the wheel yet. Pick from your saved places below or add a new one.'));
   }
 
+  const addAllBtn = h('button.btn.sm', { type: 'button', onclick: () => {
+    if (wheel.spinning || locked()) return;
+    const ids = restaurants.filter((r) => r.saved && serves(r, meal)).map((r) => r.id);
+    if (!ids.length) return toast(`No saved ${mealPlaces()} yet. Mark which meals a place serves on the Restaurants page.`, 'error');
+    const before = wheelIds.length;
+    wheelIds = [...new Set([...wheelIds, ...ids])].slice(0, MAX_WHEEL);
+    if (wheelIds.length === before) toast(`All your ${mealPlaces()} are already on the wheel.`);
+    persist();
+    renderAll();
+  } });
+
   function renderPicker() {
+    addAllBtn.textContent = `Add all ${mealPlaces()}`;
     const q = search.value.trim().toLowerCase();
-    const saved = restaurants.filter((r) => r.saved && (!q || r.name.toLowerCase().includes(q) || r.cuisine.toLowerCase().includes(q)));
-    if (!restaurants.some((r) => r.saved)) {
+    const savedAll = restaurants.filter((r) => r.saved);
+    const forMeal = savedAll.filter((r) => serves(r, meal));
+    const hiddenCount = savedAll.length - forMeal.length;
+    const pool = showAllSaved ? savedAll : forMeal;
+    const saved = pool.filter((r) => !q || r.name.toLowerCase().includes(q) || r.cuisine.toLowerCase().includes(q));
+    if (!savedAll.length) {
       mount(savedPicker, h('p.muted.small', 'No saved restaurants yet. Add one below and keep “Save for later” checked.'));
       return;
     }
+    const foot = hiddenCount
+      ? h('div.picker-foot.small.muted',
+        showAllSaved ? 'Showing every saved place. ' : `${hiddenCount} saved place${hiddenCount === 1 ? ' doesn’t' : 's don’t'} serve ${MEAL_LABEL[meal].toLowerCase()}. `,
+        h('button.text-link', { type: 'button', onclick: () => { showAllSaved = !showAllSaved; renderPicker(); } },
+          showAllSaved ? `Only show ${mealPlaces()}` : 'Show them anyway'))
+      : null;
+    const empty = saved.length ? null : h('p.muted.small', q ? 'No matches.' : `No saved ${mealPlaces()} yet.`);
     mount(savedPicker, h('div.chips', saved.map((r) => {
       const on = wheelIds.includes(r.id);
       return h('button.chip', {
         type: 'button', 'aria-pressed': String(on), title: r.cuisine || r.name,
         onclick: () => toggle(r.id),
       }, on ? `✓ ${r.name}` : r.name);
-    })), saved.length ? null : h('p.muted.small', 'No matches.'));
+    })), empty, foot);
   }
 
   function toggle(rid) {
@@ -159,7 +187,7 @@ export async function renderSpin(view) {
     wheel.draw();
     if (store.sound) winSound();
     confetti();
-    lastResult = res;
+    lastResult = { ...res, meal: body.meal_type };
     pending = true;
     showResult();
     resultWrap.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -176,6 +204,7 @@ export async function renderSpin(view) {
 
   function showResult() {
     const res = lastResult;
+    const meal = res.meal;
     const respinNote = res.respins ? h('div.respins', `after ${res.respins} respin${res.respins === 1 ? '' : 's'}`) : null;
     if (pending) {
       mount(resultWrap, h('div.winner-card',
@@ -206,7 +235,7 @@ export async function renderSpin(view) {
             if (n) ordered = true;
             foodBtn.hidden = !ordered;
           } catch (err) { toastError(err); }
-        } }, '📝 Record orders'),
+        } }, meal === 'catering' ? '📝 Headcount & orders' : '📝 Record orders'),
         foodBtn,
         h('a.btn', { href: `#/restaurants/${res.winner.id}` }, 'Menus & usuals'),
       ),
@@ -216,19 +245,20 @@ export async function renderSpin(view) {
   const left = h('div.stack',
     h('div.card',
       h('div.row.between', h('h3', { style: { margin: 0 } }, 'What are we eating?')),
-      h('div', { style: { marginTop: '10px' } }, mealChips(meal, (m) => { meal = m; store.meal = m; })),
+      h('div', { style: { marginTop: '10px' } }, mealChips(meal, (m) => {
+        meal = m;
+        store.meal = m;
+        showAllSaved = false;
+        // Mid-spin or while a pick is waiting, leave the wheel alone.
+        if (wheel.spinning || pending) renderPicker();
+        else renderAll();
+      })),
     ),
     h('div.card',
       h('div.row.between', h('h3', { style: { margin: 0 } }, 'On the wheel'), wheelCount),
       onWheelList,
       h('div.row', { style: { marginTop: '6px' } },
-        h('button.btn.sm', { type: 'button', onclick: () => {
-          if (wheel.spinning || locked()) return;
-          const saved = restaurants.filter((r) => r.saved).map((r) => r.id);
-          wheelIds = [...new Set([...wheelIds, ...saved])].slice(0, MAX_WHEEL);
-          persist();
-          renderAll();
-        } }, 'Add all saved'),
+        addAllBtn,
         h('button.btn.ghost.sm', { type: 'button', onclick: () => {
           if (wheel.spinning || locked()) return;
           wheelIds = [];

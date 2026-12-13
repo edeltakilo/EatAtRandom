@@ -256,3 +256,52 @@ test('admin dashboard: only ADMIN_EMAILS, totals and 24h gains/losses', async ()
   assert.equal(page.status, 200);
   assert.match(await page.text(), /EatAtRandom admin/);
 });
+
+test('restaurants record which meals they serve', async () => {
+  const c = client();
+  await signup(c, { name: 'Mo', email: 'mo@x.com', workspaceName: 'Meals Co' });
+  const any = (await c('POST', '/api/restaurants', { name: 'Anytime Diner' })).data;
+  assert.equal(any.meals, 'breakfast,lunch,dinner,catering');
+  const bagel = await c('POST', '/api/restaurants', { name: 'Bagel Barn', meals: ['lunch', 'BREAKFAST', 'lunch'] });
+  assert.equal(bagel.status, 201);
+  assert.equal(bagel.data.meals, 'breakfast,lunch');
+  assert.equal((await c('POST', '/api/restaurants', { name: 'Nope', meals: [] })).status, 400);
+  assert.equal((await c('POST', '/api/restaurants', { name: 'Nope', meals: ['brunch'] })).status, 400);
+  const patched = await c('PATCH', `/api/restaurants/${bagel.data.id}`, { meals: 'dinner' });
+  assert.equal(patched.data.meals, 'dinner');
+  // Leaving meals out of a PATCH keeps them.
+  assert.equal((await c('PATCH', `/api/restaurants/${bagel.data.id}`, { cuisine: 'Bagels' })).data.meals, 'dinner');
+  const list = (await c('GET', '/api/restaurants')).data;
+  assert.equal(list.find((r) => r.id === bagel.data.id).meals, 'dinner');
+});
+
+test('catering spins keep a headcount and notes', async () => {
+  const c = client();
+  await signup(c, { name: 'Cat', email: 'cat@x.com', workspaceName: 'Cater Co' });
+  const a = (await c('POST', '/api/restaurants', { name: 'Big Trays' })).data;
+  const b = (await c('POST', '/api/restaurants', { name: 'Party Subs' })).data;
+  const spin = (await c('POST', '/api/spins', { restaurant_ids: [a.id, b.id], meal_type: 'catering' })).data;
+
+  let r = await c('PATCH', `/api/spins/${spin.spin_id}`, { headcount: '25', notes: '  3 vegetarian, deliver by noon ' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.headcount, 25);
+  assert.equal(r.data.notes, '3 vegetarian, deliver by noon');
+  for (const bad of [0, -2, 1.5, 'lots', 20000]) {
+    assert.equal((await c('PATCH', `/api/spins/${spin.spin_id}`, { headcount: bad })).status, 400, String(bad));
+  }
+  assert.equal((await c('GET', `/api/spins/${spin.spin_id}`)).data.headcount, 25);
+  const hist = (await c('GET', '/api/spins')).data[0];
+  assert.equal(hist.headcount, 25);
+  assert.equal(hist.notes, '3 vegetarian, deliver by noon');
+
+  const csv = await c('GET', '/api/export/spins.csv');
+  assert.match(csv.data, /Headcount,Notes/);
+  assert.match(csv.data, /,25,"3 vegetarian, deliver by noon"/);
+
+  // Clearing the headcount works; other workplaces can't touch it.
+  assert.equal((await c('PATCH', `/api/spins/${spin.spin_id}`, { headcount: '' })).data.headcount, null);
+  const other = client();
+  await signup(other, { name: 'Oz', email: 'oz@x.com', workspaceName: 'Other Co' });
+  assert.equal((await other('PATCH', `/api/spins/${spin.spin_id}`, { notes: 'hi' })).status, 404);
+  assert.equal((await other('GET', `/api/spins/${spin.spin_id}`)).status, 404);
+});

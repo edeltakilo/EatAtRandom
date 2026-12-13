@@ -12,7 +12,7 @@ const { registerNotifyRoutes } = require('./notify');
 const { registerExportRoutes } = require('./export');
 
 const {
-  MEAL_TYPES, HttpError, bad, notFound, str, mealType, id, isoDate, website, wrap, phone, email: emailField,
+  MEAL_TYPES, HttpError, bad, notFound, str, mealType, meals, id, isoDate, website, wrap, phone, email: emailField,
 } = require('./util');
 const MENU_MIME = {
   'application/pdf': '.pdf',
@@ -447,6 +447,7 @@ function createApp({
     }
     if (!partial || body.website !== undefined) out.website = website(body.website);
     if (!partial || body.saved !== undefined) out.saved = body.saved === undefined ? 1 : body.saved ? 1 : 0;
+    if (!partial || body.meals !== undefined) out.meals = body.meals === undefined ? MEAL_TYPES.join(',') : meals(body.meals);
     return out;
   }
 
@@ -467,9 +468,9 @@ function createApp({
   api.post('/restaurants', wrap((req, res) => {
     const f = restaurantFields(req.body, false);
     const rid = Number(db.prepare(`
-      INSERT INTO restaurants (workspace_id, name, cuisine, address, phone, website, notes, saved)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(req.user.workspace_id, f.name, f.cuisine, f.address, f.phone, f.website, f.notes, f.saved).lastInsertRowid);
+      INSERT INTO restaurants (workspace_id, name, cuisine, address, phone, website, notes, saved, meals)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(req.user.workspace_id, f.name, f.cuisine, f.address, f.phone, f.website, f.notes, f.saved, f.meals).lastInsertRowid);
     res.status(201).json(getRestaurant(req.user.workspace_id, rid));
   }));
 
@@ -672,13 +673,44 @@ function createApp({
   api.get('/spins', wrap((req, res) => {
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 500);
     const rows = db.prepare(`
-      SELECT s.id, s.restaurant_id, s.restaurant_name, s.meal_type, s.candidates, s.created_at, s.respins,
+      SELECT s.id, s.restaurant_id, s.restaurant_name, s.meal_type, s.candidates, s.created_at, s.respins, s.headcount, s.notes,
         u.name AS spun_by_name,
         (SELECT COUNT(*) FROM orders o WHERE o.spin_id = s.id) AS order_count
       FROM spins s LEFT JOIN users u ON u.id = s.spun_by
       WHERE s.workspace_id = ? ORDER BY s.created_at DESC, s.id DESC LIMIT ?`).all(req.user.workspace_id, limit);
     for (const r of rows) r.candidates = JSON.parse(r.candidates);
     res.json(rows);
+  }));
+
+  function getSpin(wsId, sid) {
+    const s = db.prepare('SELECT id, restaurant_id, restaurant_name, meal_type, created_at, respins, headcount, notes FROM spins WHERE id = ? AND workspace_id = ?').get(sid, wsId);
+    if (!s) throw notFound('Spin not found.');
+    return s;
+  }
+
+  api.get('/spins/:id', wrap((req, res) => {
+    res.json(getSpin(req.user.workspace_id, id(req.params.id)));
+  }));
+
+  // Catering details: how many people to feed and anything the caterer should know.
+  api.patch('/spins/:id', wrap((req, res) => {
+    const s = getSpin(req.user.workspace_id, id(req.params.id));
+    const sets = {};
+    if (req.body.headcount !== undefined) {
+      const raw = req.body.headcount;
+      if (raw === null || raw === '') sets.headcount = null;
+      else {
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n < 1 || n > 10000) throw bad('Headcount must be a whole number from 1 to 10,000.');
+        sets.headcount = n;
+      }
+    }
+    if (req.body.notes !== undefined) sets.notes = str(req.body.notes, 'Notes', { max: 2000, optional: true });
+    const keys = Object.keys(sets);
+    if (keys.length) {
+      db.prepare(`UPDATE spins SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => sets[k]), s.id);
+    }
+    res.json(getSpin(req.user.workspace_id, s.id));
   }));
 
   api.delete('/spins/:id', wrap((req, res) => {
