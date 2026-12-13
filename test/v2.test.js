@@ -241,6 +241,17 @@ test('admin dashboard: only ADMIN_EMAILS, totals and 24h gains/losses', async ()
   assert.ok(found.some((u) => u.name === 'Kim'), 'search by phone digits');
   assert.ok((await boss('GET', '/api/admin/users?q=nosy')).data.length === 1);
 
+  // Every saved restaurant across workplaces; one-offs only on request; nobody else can see it.
+  await boss('POST', '/api/restaurants', { name: 'HQ Saved Deli', cuisine: 'Deli' });
+  await boss('POST', '/api/restaurants', { name: 'HQ One-off', saved: false });
+  const rests = (await boss('GET', '/api/admin/restaurants')).data;
+  assert.ok(rests.some((r) => r.name === 'HQ Saved Deli' && r.workspace_name === 'HQ' && r.cuisine === 'Deli'));
+  assert.ok(rests.some((r) => r.name === 'Noodle Bar'), 'other workplaces included');
+  assert.ok(!rests.some((r) => r.name === 'HQ One-off'));
+  assert.ok((await boss('GET', '/api/admin/restaurants?include_oneoff=1')).data.some((r) => r.name === 'HQ One-off'));
+  assert.equal((await outsider('GET', '/api/admin/restaurants')).status, 404);
+  assert.equal((await boss('GET', `/api/admin/workspaces/${hq.id}`)).data.restaurant_list.length, 2);
+
   const page = await fetch(`${base}/ear-admin`);
   assert.equal(page.status, 200);
   assert.match(await page.text(), /EatAtRandom admin/);
